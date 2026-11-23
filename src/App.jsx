@@ -7,6 +7,15 @@ const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 นาที
 const THAI_MONTHS = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
 const THAI_DAYS_SHORT = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
 
+// คืนค่าวันที่ปัจจุบันตามเวลาประเทศไทย (YYYY-MM-DD)
+const getLocalTodayStr = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 // คอมโพเนนต์ปฏิทินป๊อปอัปรูปแบบเดิม แต่แสดงเดือนและปี พ.ศ. ไทยทั้งหมด
 const ThaiBuddhistDateInput = ({ value, onChange, placeholder = "เลือกวันที่ (พ.ศ.)" }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -243,7 +252,7 @@ export default function SurinCourtWarrantApp() {
   const isDateInCurrentWeek = (dateString) => {
     if (!dateString) return false;
     try {
-      const parts = String(dateString).trim().split('-');
+      const parts = String(dateString).split('T')[0].trim().split('-');
       if (parts.length !== 3) return false;
 
       let year = parseInt(parts[0], 10);
@@ -361,14 +370,14 @@ export default function SurinCourtWarrantApp() {
   const [selectedMonth, setSelectedMonth] = useState(null);
   const [selectedDate, setSelectedDate] = useState(null);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalTodayStr();
 
   const initialFormState = {
     selectedRecordId: null,
     blackNo: '', redNo: '', payer: '',
     warrantType: '', targetName: '', 
-    sendDate: todayStr, 
-    sendTime: getCurrentTimeStr(),
+    sendDate: '', 
+    sendTime: '',
     address: '', subdistrict: '', district: '', province: 'สุรินทร์', zipcode: '32000', warrantResult: 'ส่งได้โดยวิธีปิดหมาย', price: '', gps: '', photos: [],
     isExistingSaved: false
   };
@@ -401,25 +410,7 @@ export default function SurinCourtWarrantApp() {
     const mergedMap = new Map();
     backup.forEach(item => mergedMap.set(item.id, item));
 
-    // 1. ดึงจาก Google Sheets ผ่าน Secure API Endpoint (/api/sync-google-sheet)
-    try {
-      const resGS = await authFetch(`${API_URL}/sync-google-sheet?username=${encodeURIComponent(cleanUser)}`);
-      if (resGS.ok) {
-        const gsData = await resGS.json();
-        const gsList = Array.isArray(gsData) ? gsData : (Array.isArray(gsData?.data) ? gsData.data : []);
-        gsList.forEach(item => {
-          const itemId = item.id || `gs_${item.blackNo}_${cleanUser}`;
-          mergedMap.set(itemId, {
-            ...item,
-            id: itemId,
-            photos: Array.isArray(item.photos) ? item.photos : [],
-            isSaved: true
-          });
-        });
-      }
-    } catch (e) {}
-
-    // 2. ดึงจาก Backend Turso มารวมด้วย
+    // 1. ดึงจาก Backend Turso ก่อนเป็นฐานหลัก (เก็บสถานะ isSaved ที่ถูกต้อง 0 หรือ 1)
     try {
       const resBackend = await authFetch(`${API_URL}/warrants/${encodeURIComponent(cleanUser)}`);
       if (resBackend.ok) {
@@ -429,11 +420,43 @@ export default function SurinCourtWarrantApp() {
           const itemPhotos = (Array.isArray(item.photos) && item.photos.length > 0)
             ? item.photos
             : (existing?.photos || []);
+          const savedFlag = Boolean(item.isSaved === true || item.isSaved === 1 || item.isSaved === "1");
           mergedMap.set(item.id, {
             ...(existing || {}),
             ...item,
             photos: itemPhotos,
-            isSaved: Boolean(item.isSaved === true || item.isSaved === 1 || item.isSaved === "1" || existing?.isSaved)
+            isSaved: savedFlag
+          });
+        });
+      }
+    } catch (e) {}
+
+    // 2. ดึงจาก Google Sheets มารวม (ไม่บังคับทับสถานะ isSaved หากยังไม่มีรูปภาพและยังไม่ได้บันทึกส่งผล)
+    try {
+      const resGS = await authFetch(`${API_URL}/sync-google-sheet?username=${encodeURIComponent(cleanUser)}`);
+      if (resGS.ok) {
+        const gsData = await resGS.json();
+        const gsList = Array.isArray(gsData) ? gsData : (Array.isArray(gsData?.data) ? gsData.data : []);
+        gsList.forEach(item => {
+          const itemId = item.id || `gs_${item.blackNo}_${cleanUser}`;
+          const existing = mergedMap.get(itemId);
+          const gsPhotos = Array.isArray(item.photos) ? item.photos : [];
+          const mergedPhotos = gsPhotos.length > 0 ? gsPhotos : (existing?.photos || []);
+
+          // ถือว่ารายงานแล้วก็ต่อเมื่อ: ในระบบ/ชีตระบุ isSaved=true จริงๆ หรือมีรูปถ่ายอัปโหลดแล้ว
+          const explicitSaved = item.isSaved === true || item.isSaved === 1 || item.isSaved === "1" || item.isSaved === "TRUE" || item.isSaved === "true";
+          const computedSaved = existing
+            ? Boolean(existing.isSaved || explicitSaved || mergedPhotos.length > 0)
+            : Boolean(explicitSaved || mergedPhotos.length > 0);
+
+          mergedMap.set(itemId, {
+            ...(existing || {}),
+            ...item,
+            id: itemId,
+            photos: mergedPhotos,
+            sendDate: computedSaved ? (item.sendDate || existing?.sendDate || '') : '',
+            sendTime: computedSaved ? (item.sendTime || existing?.sendTime || '') : '',
+            isSaved: computedSaved
           });
         });
       }
@@ -561,8 +584,8 @@ export default function SurinCourtWarrantApp() {
     setFormData({
       ...initialFormState,
       selectedRecordId: `manual_${currentUser?.username || 'user'}_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      sendDate: todayStr,
-      sendTime: getCurrentTimeStr(),
+      sendDate: '',
+      sendTime: '',
       isExistingSaved: false
     });
     addAuditLog('MANUAL_INPUT_START', 'เปิดฟอร์มสำหรับกรอกข้อมูลด้วยตัวเอง');
@@ -642,15 +665,14 @@ export default function SurinCourtWarrantApp() {
   };
 
   // เงื่อนไขสำคัญ:
-  // 1. หากเป็นการแก้ไขรายการที่เคยบันทึกไปแล้ว (isExistingSaved === true) -> คงวันที่และเวลาเดิมไว้ 100%
-  // 2. หากเป็นการบันทึกข้อมูลใหม่ (isExistingSaved === false) -> อัปเดตวันที่และเวลาเป็นปัจจุบัน
+  // 1. หากเป็นรายการที่เคยบันทึกรายงานผลไปแล้ว (isExistingSaved === true) -> คงวันเดือนปีและเวลาเดิมที่บันทึกไว้ 100%
+  // 2. หากเป็นรายการที่ยังไม่ได้รายงานผล (isExistingSaved === false เช่น นำเข้าจาก Excel แล้วมาอัปโหลดรูปวันถัดไป) -> จดจำวันเดือนปีและเวลา ณ ตอนอัปโหลดรูปภาพทันที
   const handleImageChange = async (e) => {
     const files = Array.from(e.target.files);
     if (files.length === 0) return;
 
-    const uploadNow = new Date();
-    const uploadDateStr = uploadNow.toISOString().split('T')[0];
-    const uploadTimeStr = `${String(uploadNow.getHours()).padStart(2, '0')}:${String(uploadNow.getMinutes()).padStart(2, '0')}`;
+    const uploadDateStr = getLocalTodayStr();
+    const uploadTimeStr = getCurrentTimeStr();
 
     const newPhotos = [];
     for (const file of files) {
@@ -660,12 +682,12 @@ export default function SurinCourtWarrantApp() {
 
     if (newPhotos.length > 0) {
       setFormData((prev) => {
-        const hasOriginalDateTime = Boolean(prev.isExistingSaved || prev.originalSendDate);
+        const keepSavedDateTime = Boolean(prev.isExistingSaved && prev.originalSendDate);
         return {
           ...prev,
           photos: [...prev.photos, ...newPhotos],
-          sendDate: hasOriginalDateTime ? (prev.sendDate || prev.originalSendDate) : uploadDateStr,
-          sendTime: hasOriginalDateTime ? (prev.sendTime || prev.originalSendTime) : uploadTimeStr
+          sendDate: keepSavedDateTime ? prev.originalSendDate : uploadDateStr,
+          sendTime: keepSavedDateTime ? (prev.originalSendTime || uploadTimeStr) : uploadTimeStr
         };
       });
     }
@@ -732,6 +754,7 @@ export default function SurinCourtWarrantApp() {
 
             const uniqueId = `item_${activeUsername}_${nowStamp}_${idx}_${Math.random().toString(36).substring(2, 9)}`;
 
+            // ไม่จดจำวันที่และเวลาตอนอัปโหลด Excel และตั้งสถานะเป็น รอดำเนินการ (isSaved: false)
             parsedRecords.push({
               id: uniqueId,
               batchId: newBatchId,
@@ -739,7 +762,7 @@ export default function SurinCourtWarrantApp() {
               blackNo, redNo, warrantType, targetName, address, subdistrict, district,
               province: 'สุรินทร์', zipcode: '32000', price: rawPrice,
               warrantResult: 'ส่งได้โดยวิธีปิดหมาย', gps: '', photos: [],
-              sendDate: todayStr, sendTime: getCurrentTimeStr(), isSaved: false
+              sendDate: '', sendTime: '', isSaved: false
             });
           });
 
@@ -755,7 +778,7 @@ export default function SurinCourtWarrantApp() {
           await syncBatchToBackend(parsedRecords);
           await sendToGoogleScript({ action: 'saveBatch', records: parsedRecords });
           await addAuditLog('IMPORT_EXCEL', `นำเข้าไฟล์ Excel บัญชีหมายศาล (${parsedRecords.length} รายการ)`);
-          alert(`อัปโหลดไฟล์เรียบร้อย! นำเข้าข้อมูลสำเร็จ ${parsedRecords.length} รายการ`);
+          alert(`อัปโหลดไฟล์เรียบร้อย! นำเข้าข้อมูลสำเร็จ ${parsedRecords.length} รายการ (อยู่ในสถานะรอดำเนินการ)`);
         }
       } catch (err) {
         alert("เกิดข้อผิดพลาดในการอ่านไฟล์ Excel");
@@ -765,14 +788,15 @@ export default function SurinCourtWarrantApp() {
   };
 
   const handleSelectExcelData = (item) => {
+    const alreadyReported = Boolean(item.isSaved);
     setFormData({
       selectedRecordId: item.id,
       blackNo: item.blackNo || '',
       redNo: item.redNo || '',
       warrantType: item.warrantType || '',
       targetName: item.targetName || '',
-      sendDate: item.sendDate || todayStr,
-      sendTime: item.sendTime || getCurrentTimeStr(),
+      sendDate: alreadyReported ? (item.sendDate || '') : '',
+      sendTime: alreadyReported ? (item.sendTime || '') : '',
       address: item.address || '',
       subdistrict: item.subdistrict || '',
       district: item.district || '',
@@ -782,9 +806,9 @@ export default function SurinCourtWarrantApp() {
       price: item.price || '0.00',
       gps: item.gps || '',
       photos: item.photos || [],
-      isExistingSaved: Boolean(item.isSaved || (item.sendDate && item.sendTime)),
-      originalSendDate: item.sendDate || '',
-      originalSendTime: item.sendTime || ''
+      isExistingSaved: alreadyReported,
+      originalSendDate: alreadyReported ? (item.sendDate || '') : '',
+      originalSendTime: alreadyReported ? (item.sendTime || '') : ''
     });
     addAuditLog('SELECT_CASE', `เลือกจำเลย: ${item.targetName}, (คดีดำ: ${item.blackNo || '-'})`);
   };
@@ -797,8 +821,13 @@ export default function SurinCourtWarrantApp() {
 
     const activeUsername = currentUser.username.trim().toLowerCase();
     const { isExistingSaved, originalSendDate, originalSendTime, ...cleanFormData } = formData;
+    const finalSendDate = cleanFormData.sendDate || getLocalTodayStr();
+    const finalSendTime = cleanFormData.sendTime || getCurrentTimeStr();
+
     const updatedRecord = {
       ...cleanFormData,
+      sendDate: finalSendDate,
+      sendTime: finalSendTime,
       id: formData.selectedRecordId,
       ownerUsername: activeUsername,
       isSaved: true
@@ -809,7 +838,14 @@ export default function SurinCourtWarrantApp() {
       ? currentRecords.map(rec => rec.id === formData.selectedRecordId ? { ...rec, ...updatedRecord, isSaved: true } : rec)
       : [...currentRecords, updatedRecord];
     
-    setFormData(prev => ({ ...prev, isExistingSaved: true }));
+    setFormData(prev => ({
+      ...prev,
+      sendDate: finalSendDate,
+      sendTime: finalSendTime,
+      isExistingSaved: true,
+      originalSendDate: finalSendDate,
+      originalSendTime: finalSendTime
+    }));
     setCurrentRecords(updatedList);
     saveLocalBackup(activeUsername, updatedList);
 
@@ -956,7 +992,7 @@ export default function SurinCourtWarrantApp() {
         setLoginError('');
         setPasswordInput('');
         setActiveTab('warrantForm');
-        setFormData({ ...initialFormState, sendDate: todayStr, sendTime: getCurrentTimeStr() });
+        setFormData({ ...initialFormState, sendDate: '', sendTime: '' });
         fetchUserWarrants(data.user.username);
         addAuditLog('LOGIN', 'เข้าสู่ระบบสำเร็จ', data.user);
 
@@ -1093,7 +1129,7 @@ export default function SurinCourtWarrantApp() {
 
   const getGroupedArchive = () => {
     const archive = {};
-    currentRecords.forEach(rec => {
+    currentRecords.filter(r => r.isSaved).forEach(rec => {
       const rawDate = String((rec.sendDate && String(rec.sendDate).trim()) ? rec.sendDate : todayStr).split('T')[0].trim();
       const parts = rawDate.split('-');
       if (parts.length === 3) {
@@ -1300,9 +1336,9 @@ export default function SurinCourtWarrantApp() {
                   {searchQuery && <button onClick={() => setSearchQuery('')} className="absolute right-2 top-2 text-gray-400 hover:text-gray-600 text-xs"><X className="w-3.5 h-3.5" /></button>}
                 </div>
 
-                <div className="flex bg-amber-200/60 p-1 rounded-lg gap-1 border border-amber-300 text-xs">
-                  <button type="button" onClick={() => setExcelFilterStatus('pending')} className={`px-3 py-1 rounded-md font-bold flex items-center gap-1.5 transition cursor-pointer ${excelFilterStatus === 'pending' && !searchQuery ? 'bg-amber-800 text-white shadow' : 'text-amber-900 hover:bg-amber-300/60'}`}><Clock className="w-3.5 h-3.5" /> รอดำเนินการ ({pendingRecords.length})</button>
-                  <button type="button" onClick={() => setExcelFilterStatus('completed')} className={`px-3 py-1 rounded-md font-bold flex items-center gap-1.5 transition cursor-pointer ${excelFilterStatus === 'completed' && !searchQuery ? 'bg-emerald-800 text-white shadow' : 'text-emerald-900 hover:bg-amber-300/60'}`}><CheckCircle className="w-3.5 h-3.5" /> รายงานแล้วสัปดาห์นี้ ({weeklyCompletedRecords.length})</button>
+                <div className="flex w-full md:w-auto bg-amber-200/60 p-1 rounded-lg gap-1 border border-amber-300 text-xs">
+                  <button type="button" onClick={() => setExcelFilterStatus('pending')} className={`flex-1 md:flex-initial px-3 py-1.5 rounded-md font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${excelFilterStatus === 'pending' && !searchQuery ? 'bg-amber-800 text-white shadow' : 'text-amber-900 hover:bg-amber-300/60'}`}><Clock className="w-3.5 h-3.5 flex-shrink-0" /> <span>รอดำเนินการ ({pendingRecords.length})</span></button>
+                  <button type="button" onClick={() => setExcelFilterStatus('completed')} className={`flex-1 md:flex-initial px-3 py-1.5 rounded-md font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${excelFilterStatus === 'completed' && !searchQuery ? 'bg-emerald-800 text-white shadow' : 'text-emerald-900 hover:bg-amber-300/60'}`}><CheckCircle className="w-3.5 h-3.5 flex-shrink-0" /> <span>รายงานแล้วสัปดาห์นี้ ({weeklyCompletedRecords.length})</span></button>
                 </div>
               </div>
 
@@ -1316,7 +1352,10 @@ export default function SurinCourtWarrantApp() {
                           {item.isSaved && <span className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-bold">รายงานแล้ว</span>}
                         </div>
                         <div className="text-gray-600">ถึง: <span className="font-bold text-gray-900">{item.targetName}</span></div>
-                        <div className="text-gray-500">{item.warrantType} | อ.{item.district || '-'} | {formatThaiDate(item.sendDate)}</div>
+                        <div className="text-gray-500">
+                          {item.warrantType} | อ.{item.district || '-'}
+                          {item.isSaved && item.sendDate ? ` | ${formatThaiDate(item.sendDate)}` : ' | รอส่งหมาย'}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1">
                         <button type="button" onClick={() => handleDeleteWarrantRecord(item.id, item.blackNo, item.targetName)} className="bg-red-100 hover:bg-red-600 text-red-700 hover:text-white p-1.5 rounded-lg text-xs font-bold transition cursor-pointer" title="ลบรายการคดีนี้"><Trash2 className="w-3.5 h-3.5" /></button>
@@ -1352,9 +1391,10 @@ export default function SurinCourtWarrantApp() {
                     <ThaiBuddhistDateInput
                       value={formData.sendDate}
                       onChange={(newDate) => setFormData({ ...formData, sendDate: newDate })}
+                      placeholder="จะบันทึกอัตโนมัติเมื่ออัปโหลดรูปภาพ"
                     />
                   </div>
-                  <div><label className="block text-xs font-bold text-amber-800 uppercase mb-1 flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-amber-800" /> เวลาที่ส่งหมาย (น.)</label><input type="text" value={formData.sendTime} onChange={(e) => setFormData({...formData, sendTime: e.target.value})} className="w-full p-2.5 bg-amber-50/50 border border-amber-300 rounded-lg text-gray-800 font-bold font-mono" /></div>
+                  <div><label className="block text-xs font-bold text-amber-800 uppercase mb-1 flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-amber-800" /> เวลาที่ส่งหมาย (น.)</label><input type="text" value={formData.sendTime} onChange={(e) => setFormData({...formData, sendTime: e.target.value})} placeholder="จะบันทึกอัตโนมัติเมื่ออัปโหลดรูป" className="w-full p-2.5 bg-amber-50/50 border border-amber-300 rounded-lg text-gray-800 font-bold font-mono" /></div>
                   <div className="md:col-span-3"><label className="block text-xs font-bold text-gray-600 uppercase mb-1">ที่อยู่ / บ้านเลขที่ / ถนน / หมู่บ้าน</label><textarea rows="2" value={formData.address} onChange={(e) => setFormData({...formData, address: e.target.value})} className="w-full p-2.5 bg-gray-50 border border-gray-300 rounded-lg text-gray-800"></textarea></div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2 md:col-span-3">
                     <div><label className="block text-xs font-bold text-gray-600 uppercase mb-1">อำเภอ</label><input type="text" value={formData.district || ''} onChange={(e) => setFormData({ ...formData, district: e.target.value })} className="w-full p-2.5 bg-gray-50 border border-gray-300 rounded-lg font-bold text-xs" /></div>
@@ -1379,7 +1419,7 @@ export default function SurinCourtWarrantApp() {
               <div>
                 <div className="flex items-center gap-2 text-gray-800 font-bold text-lg pb-2 border-b-2 border-yellow-500 mb-4"><Image className="w-5 h-5 text-amber-800" /><span>3. หลักฐานรูปถ่ายสถานที่ส่งหมาย</span></div>
                 <div className="p-5 bg-gray-50 border border-gray-200 rounded-xl flex flex-col justify-between shadow-sm space-y-4">
-                  <div className="text-center"><span className="font-bold text-base text-gray-800 block">ภาพถ่ายสถานที่ส่ง</span><span className="text-xs text-gray-500">รองรับการเลือกอัปโหลดพร้อมกันหลายภาพ</span></div>
+                  <div className="text-center"><span className="font-bold text-base text-gray-800 block">ภาพถ่ายสถานที่ส่ง</span><span className="text-xs text-gray-500">รองรับการเลือกอัปโหลดพร้อมกันหลายภาพ (ระบบจะบันทึกวันและเวลาส่งหมายอัตโนมัติเมื่ออัปโหลดภาพ)</span></div>
                   <label className="w-full max-w-md mx-auto bg-green-700 hover:bg-green-800 text-white py-3 rounded-lg font-medium text-sm flex items-center justify-center gap-2 shadow cursor-pointer transition"><Image className="w-4 h-4" /> เลือกรูปถ่ายสถานที่<input type="file" accept="image/*" onChange={handleImageChange} className="hidden" multiple /></label>
                   {formData.photos.length > 0 ? (
                     <div className="mt-4 space-y-2">
