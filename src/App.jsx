@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, MapPin, Printer, Plus, FileText, User, Landmark, Lock, LogOut, CheckCircle2, AlertCircle, Users, Trash2, UserPlus, ListOrdered, Edit3, X, Save, FileSpreadsheet, Upload, ArrowRight, CheckSquare, Clock, CheckCircle, FilePlus, History, Search, RotateCcw, PrinterCheck, Calendar, ShieldCheck, FileSearch, Folder, FileDown, Image, Filter, Download, KeyRound, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Camera, MapPin, Printer, Plus, FileText, User, Landmark, Lock, LogOut, CheckCircle2, AlertCircle, Users, Trash2, UserPlus, ListOrdered, Edit3, X, Save, FileSpreadsheet, Upload, ArrowRight, CheckSquare, Clock, CheckCircle, FilePlus, History, Search, RotateCcw, PrinterCheck, Calendar, ShieldCheck, FileSearch, Folder, FileDown, Image, Filter, Download, KeyRound, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 
 const API_URL = import.meta.env.MODE === 'production' ? '/api' : 'http://localhost:5000/api';
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 นาที
@@ -9,10 +9,10 @@ const THAI_DAYS_SHORT = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
 
 // คืนค่าวันที่ปัจจุบันตามเวลาประเทศไทย (YYYY-MM-DD)
 const getLocalTodayStr = () => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+  const nowTH = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok' }));
+  const y = nowTH.getFullYear();
+  const m = String(nowTH.getMonth() + 1).padStart(2, '0');
+  const d = String(nowTH.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 };
 
@@ -87,8 +87,7 @@ const ThaiBuddhistDateInput = ({ value, onChange, placeholder = "เลือก
   };
 
   const handleToday = () => {
-    const now = new Date();
-    const formatted = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const formatted = getLocalTodayStr();
     onChange(formatted);
     setIsOpen(false);
   };
@@ -123,7 +122,6 @@ const ThaiBuddhistDateInput = ({ value, onChange, placeholder = "เลือก
 
       {isOpen && (
         <div className="absolute left-0 mt-1.5 w-72 bg-white rounded-xl shadow-2xl border border-amber-300 p-3 z-50 select-none">
-          {/* Header เดือน + ปี พ.ศ. */}
           <div className="flex items-center justify-between gap-1 pb-2 mb-2 border-b border-gray-200">
             <div className="flex items-center gap-1">
               <select
@@ -155,14 +153,12 @@ const ThaiBuddhistDateInput = ({ value, onChange, placeholder = "เลือก
             </div>
           </div>
 
-          {/* วันในสัปดาห์ */}
           <div className="grid grid-cols-7 text-center text-[11px] font-bold text-gray-500 mb-1">
             {THAI_DAYS_SHORT.map((dName, i) => (
               <div key={i} className={i === 0 ? 'text-red-500' : ''}>{dName}</div>
             ))}
           </div>
 
-          {/* ตารางวันที่ */}
           <div className="grid grid-cols-7 gap-0.5 text-center text-xs">
             {Array.from({ length: firstDayOfMonth }).map((_, idx) => (
               <div key={`empty-${idx}`} className="p-1.5" />
@@ -189,7 +185,6 @@ const ThaiBuddhistDateInput = ({ value, onChange, placeholder = "เลือก
             })}
           </div>
 
-          {/* ปุ่มด้านล่าง */}
           <div className="flex justify-between items-center pt-2 mt-2 border-t border-gray-200 text-xs">
             <button
               type="button"
@@ -214,12 +209,22 @@ const ThaiBuddhistDateInput = ({ value, onChange, placeholder = "เลือก
 
 const getAuthToken = () => localStorage.getItem('srnc_auth_token') || '';
 
+// เพิ่ม Cache-Control: no-store และแนบ _t ป้องกันเบราว์เซอร์บนมือถือจำข้อมูลเก่า
 const authFetch = async (url, options = {}) => {
+  const method = (options.method || 'GET').toUpperCase();
+  let finalUrl = url;
+  if (method === 'GET') {
+    const separator = url.includes('?') ? '&' : '?';
+    finalUrl = `${url}${separator}_t=${Date.now()}`;
+  }
+
   const headers = {
     ...options.headers,
-    'Authorization': `Bearer ${getAuthToken()}`
+    'Authorization': `Bearer ${getAuthToken()}`,
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    'Pragma': 'no-cache'
   };
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(finalUrl, { ...options, headers, cache: 'no-store' });
   if (res.status === 401 || res.status === 403) {
     window.dispatchEvent(new Event('srnc-session-expired'));
   }
@@ -243,12 +248,13 @@ const sendToGoogleScript = async (payload) => {
 
 export default function SurinCourtWarrantApp() {
   const getCurrentTimeStr = () => {
-    const now = new Date();
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
+    const nowTH = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok' }));
+    const hours = String(nowTH.getHours()).padStart(2, '0');
+    const minutes = String(nowTH.getMinutes()).padStart(2, '0');
     return `${hours}:${minutes}`;
   };
 
+  // คำนวณสัปดาห์ปัจจุบันอ้างอิงเวลาประเทศไทยเสมอ (กันเวลาเครื่องมือถือคลาดเคลื่อน)
   const isDateInCurrentWeek = (dateString) => {
     if (!dateString) return false;
     try {
@@ -262,7 +268,7 @@ export default function SurinCourtWarrantApp() {
       if (year > 2400) year -= 543;
 
       const target = new Date(year, month, day, 12, 0, 0);
-      const now = new Date();
+      const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok' }));
       now.setHours(12, 0, 0, 0);
 
       const dayOfWeek = now.getDay();
@@ -298,6 +304,7 @@ export default function SurinCourtWarrantApp() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [logSearchQuery, setLogSearchQuery] = useState('');
   const [selectedUserFilter, setSelectedUserFilter] = useState('ALL');
+  const [isSyncing, setIsSyncing] = useState(false);
 
   const [currentUser, setCurrentUser] = useState(() => {
     try {
@@ -401,78 +408,72 @@ export default function SurinCourtWarrantApp() {
     } catch (e) {}
   };
 
-  const fetchUserWarrants = async (username) => {
+  // [หัวใจสำคัญ] ยึดฐานข้อมูล Server (Turso) เป็นหลัก 100% เพื่อให้คอมพิวเตอร์และมือถือตรงกันเป๊ะ
+  const fetchUserWarrants = useCallback(async (username) => {
     if (!username) return;
     const cleanUser = username.trim().toLowerCase();
-    const backup = loadLocalBackup(cleanUser);
-    if (backup.length > 0) setCurrentRecords(backup);
+    setIsSyncing(true);
 
-    const mergedMap = new Map();
-    backup.forEach(item => mergedMap.set(item.id, item));
-
-    // 1. ดึงจาก Backend Turso ก่อนเป็นฐานหลัก (เก็บสถานะ isSaved ที่ถูกต้อง 0 หรือ 1)
     try {
       const resBackend = await authFetch(`${API_URL}/warrants/${encodeURIComponent(cleanUser)}`);
       if (resBackend.ok) {
         const backendWarrants = await resBackend.json();
+        const serverMap = new Map();
+
+        // 1. อ่านข้อมูลจาก Server (Turso) เป็นฐานความจริงหนึ่งเดียว
         backendWarrants.forEach(item => {
-          const existing = mergedMap.get(item.id);
-          const itemPhotos = (Array.isArray(item.photos) && item.photos.length > 0)
-            ? item.photos
-            : (existing?.photos || []);
-          const savedFlag = Boolean(item.isSaved === true || item.isSaved === 1 || item.isSaved === "1");
-          mergedMap.set(item.id, {
-            ...(existing || {}),
+          const itemPhotos = Array.isArray(item.photos) ? item.photos : [];
+          // ยึดค่า isSaved จาก Server โดยตรง (ไม่เอา localStorage เก่ามาทับ)
+          const savedFlag = item.isSaved === true || Number(item.isSaved) === 1 || item.isSaved === "1" || item.isSaved === "true";
+
+          serverMap.set(item.id, {
             ...item,
             photos: itemPhotos,
+            sendDate: savedFlag ? (item.sendDate || '') : '',
+            sendTime: savedFlag ? (item.sendTime || '') : '',
             isSaved: savedFlag
           });
         });
+
+        // 2. ดึง Google Sheets เสริมเฉพาะรายการที่มีอยู่แล้วใน Server หรือมี id ตรงกัน (ไม่เปลี่ยนสถานะ pending เป็น reported โดยพลการ)
+        try {
+          const resGS = await authFetch(`${API_URL}/sync-google-sheet?username=${encodeURIComponent(cleanUser)}`);
+          if (resGS.ok) {
+            const gsData = await resGS.json();
+            const gsList = Array.isArray(gsData) ? gsData : (Array.isArray(gsData?.data) ? gsData.data : []);
+            gsList.forEach(item => {
+              if (!item.id) return;
+              const existing = serverMap.get(item.id);
+              if (existing) {
+                const gsPhotos = Array.isArray(item.photos) ? item.photos : [];
+                const mergedPhotos = existing.photos.length > 0 ? existing.photos : gsPhotos;
+                serverMap.set(item.id, {
+                  ...existing,
+                  photos: mergedPhotos
+                });
+              }
+            });
+          }
+        } catch (e) {}
+
+        const finalRecords = Array.from(serverMap.values()).filter(item =>
+          !item.ownerUsername ||
+          String(item.ownerUsername).trim().toLowerCase() === cleanUser ||
+          String(item.id || "").toLowerCase().includes(`_${cleanUser}_`)
+        );
+
+        // อัปเดตหน้าจอและเขียนทับ localStorage ของมือถือ/คอมฯ ให้ตรงกับ Server 100%
+        setCurrentRecords(finalRecords);
+        saveLocalBackup(cleanUser, finalRecords);
       }
-    } catch (e) {}
-
-    // 2. ดึงจาก Google Sheets มารวม (ไม่บังคับทับสถานะ isSaved หากยังไม่มีรูปภาพและยังไม่ได้บันทึกส่งผล)
-    try {
-      const resGS = await authFetch(`${API_URL}/sync-google-sheet?username=${encodeURIComponent(cleanUser)}`);
-      if (resGS.ok) {
-        const gsData = await resGS.json();
-        const gsList = Array.isArray(gsData) ? gsData : (Array.isArray(gsData?.data) ? gsData.data : []);
-        gsList.forEach(item => {
-          const itemId = item.id || `gs_${item.blackNo}_${cleanUser}`;
-          const existing = mergedMap.get(itemId);
-          const gsPhotos = Array.isArray(item.photos) ? item.photos : [];
-          const mergedPhotos = gsPhotos.length > 0 ? gsPhotos : (existing?.photos || []);
-
-          // ถือว่ารายงานแล้วก็ต่อเมื่อ: ในระบบ/ชีตระบุ isSaved=true จริงๆ หรือมีรูปถ่ายอัปโหลดแล้ว
-          const explicitSaved = item.isSaved === true || item.isSaved === 1 || item.isSaved === "1" || item.isSaved === "TRUE" || item.isSaved === "true";
-          const computedSaved = existing
-            ? Boolean(existing.isSaved || explicitSaved || mergedPhotos.length > 0)
-            : Boolean(explicitSaved || mergedPhotos.length > 0);
-
-          mergedMap.set(itemId, {
-            ...(existing || {}),
-            ...item,
-            id: itemId,
-            photos: mergedPhotos,
-            sendDate: computedSaved ? (item.sendDate || existing?.sendDate || '') : '',
-            sendTime: computedSaved ? (item.sendTime || existing?.sendTime || '') : '',
-            isSaved: computedSaved
-          });
-        });
-      }
-    } catch (e) {}
-
-    const mergedList = Array.from(mergedMap.values());
-    const ownOnly = mergedList.filter(item =>
-      !item.ownerUsername ||
-      String(item.ownerUsername).trim().toLowerCase() === cleanUser ||
-      String(item.id || "").toLowerCase().includes(`_${cleanUser}_`)
-    );
-    if (ownOnly.length > 0) {
-      setCurrentRecords(ownOnly);
-      saveLocalBackup(cleanUser, ownOnly);
+    } catch (e) {
+      // กรณีออฟไลน์จริงๆ ค่อยถอยกลับไปใช้ backup
+      const backup = loadLocalBackup(cleanUser);
+      if (backup.length > 0) setCurrentRecords(backup);
+    } finally {
+      setIsSyncing(false);
     }
-  };
+  }, []);
 
   const syncBatchToBackend = async (records) => {
     if (!currentUser || !Array.isArray(records) || records.length === 0) return;
@@ -557,6 +558,7 @@ export default function SurinCourtWarrantApp() {
     };
   }, [isLoggedIn, performAutoLogout]);
 
+  // ซิงก์ข้อมูลจาก Server ทุกครั้งที่เปิดหน้าเว็บ หรือสลับกลับมาที่แท็บเบราว์เซอร์บนมือถือ/คอมพิวเตอร์
   useEffect(() => {
     if (isLoggedIn) {
       if (currentUser?.mustChangePassword) {
@@ -569,8 +571,22 @@ export default function SurinCourtWarrantApp() {
       if (currentUser?.username) {
         fetchUserWarrants(currentUser.username);
       }
+
+      const handleAutoSync = () => {
+        if (document.visibilityState === 'visible' && currentUser?.username) {
+          fetchUserWarrants(currentUser.username);
+        }
+      };
+
+      window.addEventListener('focus', handleAutoSync);
+      document.addEventListener('visibilitychange', handleAutoSync);
+
+      return () => {
+        window.removeEventListener('focus', handleAutoSync);
+        document.removeEventListener('visibilitychange', handleAutoSync);
+      };
     }
-  }, [isLoggedIn]);
+  }, [isLoggedIn, currentUser?.username, fetchUserWarrants]);
 
   useEffect(() => {
     if (activeTab === 'auditLogs' && currentUser?.role === 'admin') {
@@ -604,7 +620,7 @@ export default function SurinCourtWarrantApp() {
     return dateString;
   };
 
-  // บีบอัดภาพความละเอียดสูงแบบล็อกอัตราส่วนภาพ 100% (ไม่ยืด ไม่เสียสมดุล และขนาดไฟล์เล็กไม่ทำให้ Server ล่ม)
+  // บีบอัดภาพความละเอียดสูงแบบล็อกอัตราส่วนภาพ 100%
   const compressImage = async (file, maxDimension = 850, quality = 0.72) => {
     if (!file) return '';
     const calcProportionalSize = (origW, origH) => {
@@ -664,9 +680,6 @@ export default function SurinCourtWarrantApp() {
     });
   };
 
-  // เงื่อนไขสำคัญ:
-  // 1. หากเป็นรายการที่เคยบันทึกรายงานผลไปแล้ว (isExistingSaved === true) -> คงวันเดือนปีและเวลาเดิมที่บันทึกไว้ 100%
-  // 2. หากเป็นรายการที่ยังไม่ได้รายงานผล (isExistingSaved === false เช่น นำเข้าจาก Excel แล้วมาอัปโหลดรูปวันถัดไป) -> จดจำวันเดือนปีและเวลา ณ ตอนอัปโหลดรูปภาพทันที
   const handleImageChange = async (e) => {
     const files = Array.from(e.target.files);
     if (files.length === 0) return;
@@ -754,7 +767,6 @@ export default function SurinCourtWarrantApp() {
 
             const uniqueId = `item_${activeUsername}_${nowStamp}_${idx}_${Math.random().toString(36).substring(2, 9)}`;
 
-            // ไม่จดจำวันที่และเวลาตอนอัปโหลด Excel และตั้งสถานะเป็น รอดำเนินการ (isSaved: false)
             parsedRecords.push({
               id: uniqueId,
               batchId: newBatchId,
@@ -985,8 +997,11 @@ export default function SurinCourtWarrantApp() {
       });
       const data = await res.json();
       if (data.success) {
+        // ล้าง backup เก่าตอนล็อกอินใหม่เพื่อดึงข้อมูลล่าสุดจาก Server 100%
+        localStorage.removeItem(`srnc_warrants_backup_${data.user.username.trim().toLowerCase()}`);
         setIsLoggedIn(true);
-        setCurrentRecords([]); setCurrentUser(data.user);
+        setCurrentRecords([]);
+        setCurrentUser(data.user);
         localStorage.setItem('srnc_court_user', JSON.stringify(data.user));
         localStorage.setItem('srnc_auth_token', data.token);
         setLoginError('');
@@ -1222,7 +1237,6 @@ export default function SurinCourtWarrantApp() {
         @media print {
           @page { size: A4 portrait; margin: 0.8cm 1.2cm 0.6cm 1.2cm !important; }
           html, body { height: auto !important; overflow: visible !important; background-color: white !important; margin: 0 !important; padding: 0 !important; }
-          * { border: none !important; box-shadow: none !important; outline: none !important; }
           .no-print { display: none !important; }
           .print-area { display: block !important; width: 100% !important; max-width: 100% !important; margin: 0 !important; padding-top: 0.2rem !important; }
           .page-single { page-break-after: avoid !important; break-after: avoid !important; page-break-inside: avoid !important; break-inside: avoid !important; height: auto !important; max-height: 278mm !important; overflow: hidden !important; }
@@ -1232,12 +1246,12 @@ export default function SurinCourtWarrantApp() {
       `}</style>
 
       {/* Header Bar */}
-      <div className="bg-gray-900 text-yellow-400 px-6 py-3 flex justify-between items-center border-b-4 border-yellow-500 shadow-md no-print">
-        <div className="flex items-center gap-3">
+      <div className="bg-gray-900 text-yellow-400 px-4 md:px-6 py-3 flex justify-between items-center border-b-4 border-yellow-500 shadow-md no-print">
+        <div className="flex items-center gap-2.5">
           <img src="/srnc-picture.png" alt="ตราศาล" className="w-8 h-8 object-contain" onError={(e) => e.target.src = "/srncpicture.png"} />
-          <span className="font-bold text-lg tracking-wide text-white">ระบบงานศาลยุติธรรมอิเล็กทรอนิกส์</span>
+          <span className="font-bold text-sm md:text-lg tracking-wide text-white">ระบบงานศาลยุติธรรมอิเล็กทรอนิกส์</span>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 md:gap-4">
           <div className="hidden md:flex items-center gap-3 bg-gray-800 px-4 py-1.5 rounded-full border border-gray-700 text-left">
             <User className="w-4 h-4 text-yellow-400" />
             <div>
@@ -1245,28 +1259,28 @@ export default function SurinCourtWarrantApp() {
               <span className="text-[10px] text-yellow-300 block">{currentUser?.position} ({currentUser?.role === 'admin' ? 'ผู้ดูแลระบบ' : 'ผู้ใช้งาน'})</span>
             </div>
           </div>
-          <button onClick={() => setShowPasswordChangeModal(true)} className="bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white px-3 py-1.5 rounded-lg border border-amber-500/30 text-xs flex items-center gap-1.5 transition cursor-pointer"><KeyRound className="w-3.5 h-3.5" /> เปลี่ยนรหัสผ่าน</button>
-          <button onClick={handleLogout} className="bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white px-3 py-1.5 rounded-lg border border-red-500/30 text-xs flex items-center gap-1.5 transition cursor-pointer"><LogOut className="w-3.5 h-3.5" /> ออกจากระบบ</button>
+          <button onClick={() => setShowPasswordChangeModal(true)} className="bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white px-2.5 md:px-3 py-1.5 rounded-lg border border-amber-500/30 text-xs flex items-center gap-1.5 transition cursor-pointer"><KeyRound className="w-3.5 h-3.5" /> <span className="hidden sm:inline">เปลี่ยนรหัสผ่าน</span></button>
+          <button onClick={handleLogout} className="bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white px-2.5 md:px-3 py-1.5 rounded-lg border border-red-500/30 text-xs flex items-center gap-1.5 transition cursor-pointer"><LogOut className="w-3.5 h-3.5" /> <span className="hidden sm:inline">ออกจากระบบ</span></button>
         </div>
       </div>
 
-      <div className="max-w-5xl mx-auto mt-6 px-4 space-y-6">
+      <div className="max-w-5xl mx-auto mt-4 md:mt-6 px-3 md:px-4 space-y-6">
         {/* Banner + Tabs */}
-        <div className="bg-gradient-to-r from-gray-900 via-amber-950 to-gray-900 text-white p-6 rounded-t-2xl shadow-xl border-b border-yellow-500 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 no-print">
-          <div className="flex items-center gap-4">
-            <img src="/srnc-picture.png" alt="ตราศาล" className="w-12 h-12 object-contain drop-shadow" onError={(e) => e.target.src = "/srncpicture.png"} />
+        <div className="bg-gradient-to-r from-gray-900 via-amber-950 to-gray-900 text-white p-5 md:p-6 rounded-t-2xl shadow-xl border-b border-yellow-500 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 no-print">
+          <div className="flex items-center gap-3.5">
+            <img src="/srnc-picture.png" alt="ตราศาล" className="w-11 h-11 md:w-12 md:h-12 object-contain drop-shadow" onError={(e) => e.target.src = "/srncpicture.png"} />
             <div>
-              <h1 className="text-2xl md:text-3xl font-extrabold text-yellow-400 flex items-center gap-2">ระบบบันทึกและติดตามการส่งหมายศาล</h1>
-              <p className="text-gray-300 text-sm mt-1 flex items-center gap-2">ศาลจังหวัดสุรินทร์ <span className="bg-emerald-800/80 text-emerald-200 text-[10px] px-2 py-0.5 rounded-full border border-emerald-500/40 flex items-center gap-1"><ShieldCheck className="w-3 h-3" /> ระดับความปลอดภัยสูง (Hardened Security)</span></p>
+              <h1 className="text-xl md:text-3xl font-extrabold text-yellow-400 flex items-center gap-2">ระบบบันทึกและติดตามการส่งหมายศาล</h1>
+              <p className="text-gray-300 text-xs md:text-sm mt-1 flex flex-wrap items-center gap-2">ศาลจังหวัดสุรินทร์ <span className="bg-emerald-800/80 text-emerald-200 text-[10px] px-2 py-0.5 rounded-full border border-emerald-500/40 flex items-center gap-1"><ShieldCheck className="w-3 h-3" /> ระดับความปลอดภัยสูง (Hardened Security)</span></p>
             </div>
           </div>
 
-          <div className="flex bg-gray-800 p-1 rounded-xl border border-gray-700 w-full md:w-auto">
-            <button onClick={() => setActiveTab('warrantForm')} className={`flex-1 md:flex-initial px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${activeTab === 'warrantForm' ? 'bg-amber-800 text-white shadow' : 'text-gray-400 hover:text-white'}`}><FileText className="w-4 h-4" /> ฟอร์มบันทึกหมาย</button>
+          <div className="flex bg-gray-800 p-1 rounded-xl border border-gray-700 w-full md:w-auto overflow-x-auto">
+            <button onClick={() => setActiveTab('warrantForm')} className={`flex-1 md:flex-initial px-3 md:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${activeTab === 'warrantForm' ? 'bg-amber-800 text-white shadow' : 'text-gray-400 hover:text-white'}`}><FileText className="w-4 h-4" /> ฟอร์มบันทึกหมาย</button>
             {currentUser?.role === 'admin' && (
               <>
-                <button onClick={() => setActiveTab('auditLogs')} className={`flex-1 md:flex-initial px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${activeTab === 'auditLogs' ? 'bg-amber-800 text-white shadow' : 'text-gray-400 hover:text-white'}`}><FileSearch className="w-4 h-4" /> Audit Log ({auditLogs.length})</button>
-                <button onClick={() => setActiveTab('userManagement')} className={`flex-1 md:flex-initial px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${activeTab === 'userManagement' ? 'bg-amber-800 text-white shadow' : 'text-gray-400 hover:text-white'}`}><Users className="w-4 h-4" /> จัดการผู้ใช้งาน ({users.length})</button>
+                <button onClick={() => setActiveTab('auditLogs')} className={`flex-1 md:flex-initial px-3 md:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${activeTab === 'auditLogs' ? 'bg-amber-800 text-white shadow' : 'text-gray-400 hover:text-white'}`}><FileSearch className="w-4 h-4" /> Audit Log ({auditLogs.length})</button>
+                <button onClick={() => setActiveTab('userManagement')} className={`flex-1 md:flex-initial px-3 md:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${activeTab === 'userManagement' ? 'bg-amber-800 text-white shadow' : 'text-gray-400 hover:text-white'}`}><Users className="w-4 h-4" /> จัดการผู้ใช้งาน ({users.length})</button>
               </>
             )}
           </div>
@@ -1318,11 +1332,17 @@ export default function SurinCourtWarrantApp() {
 
         {/* TAB 1: ฟอร์มบันทึกหมาย */}
         {activeTab === 'warrantForm' && (
-          <div className="bg-white p-6 md:p-8 rounded-b-2xl shadow-xl space-y-8 no-print">
-            <div className="bg-amber-50/60 border border-amber-300 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="bg-white p-4 md:p-8 rounded-b-2xl shadow-xl space-y-8 no-print">
+            <div className="bg-amber-50/60 border border-amber-300 rounded-xl p-4 md:p-5 shadow-sm space-y-4">
               <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 pb-3 border-b border-amber-200">
-                <div className="flex items-center gap-2 font-bold text-amber-900 text-base"><FileSpreadsheet className="w-5 h-5 text-amber-800" /><span>จัดการข้อมูลหมายคดี - บัญชี {currentUser?.fullName} ({currentUser?.username})</span></div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2 font-bold text-amber-900 text-sm md:text-base">
+                  <FileSpreadsheet className="w-5 h-5 text-amber-800 flex-shrink-0" />
+                  <span>จัดการข้อมูลหมายคดี - บัญชี {currentUser?.fullName} ({currentUser?.username})</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                  <button type="button" onClick={() => currentUser?.username && fetchUserWarrants(currentUser.username)} className="bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer" title="ซิงก์ข้อมูลล่าสุดจาก Server">
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} /> ซิงก์ข้อมูล
+                  </button>
                   <button type="button" onClick={() => { if (currentUser?.username) fetchUserWarrants(currentUser.username); setShowArchiveModal(true); setSelectedYear(null); setSelectedMonth(null); setSelectedDate(null); }} className="bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition cursor-pointer"><Folder className="w-4 h-4" /> คลังโฟลเดอร์ย้อนหลัง</button>
                   <button type="button" onClick={handleClearFormForManualInput} className="bg-sky-700 hover:bg-sky-800 text-white px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition cursor-pointer"><FilePlus className="w-4 h-4" /> กรอกข้อมูลเอง (ล้างฟอร์มใหม่)</button>
                   <label className="bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer transition"><Upload className="w-4 h-4" /> เลือกไฟล์ Excel บัญชีหมายศาล<input type="file" accept=".xls,.xlsx" onChange={handleFileUpload} className="hidden" /></label>
@@ -1343,13 +1363,13 @@ export default function SurinCourtWarrantApp() {
               </div>
 
               {displayedRecords.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-56 overflow-y-auto pr-1">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-72 overflow-y-auto pr-1">
                   {displayedRecords.map((item) => (
-                    <div key={item.id} className={`p-3 rounded-lg border flex justify-between items-center transition ${formData.selectedRecordId === item.id ? 'bg-amber-100 border-amber-500 shadow-sm' : 'bg-white border-amber-200 hover:border-amber-400'}`}>
-                      <div className="text-xs space-y-1">
-                        <div className="font-bold text-gray-800 flex items-center gap-1.5">
+                    <div key={item.id} className={`p-3.5 rounded-xl border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 transition ${formData.selectedRecordId === item.id ? 'bg-amber-100 border-amber-500 shadow-sm' : 'bg-white border-amber-200 hover:border-amber-400'}`}>
+                      <div className="text-xs space-y-1 flex-1 min-w-0">
+                        <div className="font-bold text-gray-800 flex flex-wrap items-center gap-1.5">
                           <span>ดำ: <span className="text-amber-800 font-mono">{item.blackNo}</span> | แดง: <span className="text-amber-800 font-mono">{item.redNo || '-'}</span></span>
-                          {item.isSaved && <span className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-bold">รายงานแล้ว</span>}
+                          {item.isSaved && <span className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded font-bold whitespace-nowrap">รายงานแล้ว</span>}
                         </div>
                         <div className="text-gray-600">ถึง: <span className="font-bold text-gray-900">{item.targetName}</span></div>
                         <div className="text-gray-500">
@@ -1357,9 +1377,9 @@ export default function SurinCourtWarrantApp() {
                           {item.isSaved && item.sendDate ? ` | ${formatThaiDate(item.sendDate)}` : ' | รอส่งหมาย'}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => handleDeleteWarrantRecord(item.id, item.blackNo, item.targetName)} className="bg-red-100 hover:bg-red-600 text-red-700 hover:text-white p-1.5 rounded-lg text-xs font-bold transition cursor-pointer" title="ลบรายการคดีนี้"><Trash2 className="w-3.5 h-3.5" /></button>
-                        <button type="button" onClick={() => handleSelectExcelData(item)} className="bg-amber-800 hover:bg-amber-900 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 shadow-sm transition cursor-pointer">{item.isSaved ? 'เรียกดู/แก้ไข' : 'เลือกนำเข้า'} <ArrowRight className="w-3 h-3" /></button>
+                      <div className="flex items-center justify-end gap-1.5 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-amber-100 flex-shrink-0">
+                        <button type="button" onClick={() => handleDeleteWarrantRecord(item.id, item.blackNo, item.targetName)} className="bg-red-100 hover:bg-red-600 text-red-700 hover:text-white p-2 rounded-lg text-xs font-bold transition cursor-pointer" title="ลบรายการคดีนี้"><Trash2 className="w-3.5 h-3.5" /></button>
+                        <button type="button" onClick={() => handleSelectExcelData(item)} className="flex-1 sm:flex-initial bg-amber-800 hover:bg-amber-900 text-white px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shadow-sm transition cursor-pointer">{item.isSaved ? 'เรียกดู/แก้ไข' : 'เลือกนำเข้า'} <ArrowRight className="w-3 h-3" /></button>
                       </div>
                     </div>
                   ))}

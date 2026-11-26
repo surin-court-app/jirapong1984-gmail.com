@@ -17,11 +17,21 @@ const JWT_SECRET = process.env.JWT_SECRET || 'srnc-court-warrant-secure-key-2026
 
 app.disable('x-powered-by');
 
+// Security Headers
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// [สำคัญ] บังคับไม่ให้มือถือและคอมพิวเตอร์จำ Cache ข้อมูล API เด็ดขาด
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
   next();
 });
 
@@ -169,7 +179,7 @@ const initDb = async () => {
         photos TEXT,
         sendDate TEXT,
         sendTime TEXT,
-        isSaved INTEGER
+        isSaved INTEGER DEFAULT 0
       )
     `);
 
@@ -226,7 +236,7 @@ app.post('/api/login', rateLimiter, async (req, res) => {
 
   try {
     const result = await db.execute({
-      sql: "SELECT * FROM users WHERE LOWER(username) = LOWER(?)",
+      sql: "SELECT * FROM users WHERE LOWER(TRIM(username)) = LOWER(?)",
       args: [cleanUsername]
     });
 
@@ -281,7 +291,7 @@ app.post('/api/change-password', authenticateToken, async (req, res) => {
 
   try {
     const result = await db.execute({
-      sql: "SELECT id, password FROM users WHERE LOWER(username) = LOWER(?) OR id = ?",
+      sql: "SELECT id, password FROM users WHERE LOWER(TRIM(username)) = LOWER(?) OR id = ?",
       args: [userIdentifier, req.user?.id || '']
     });
 
@@ -379,7 +389,7 @@ app.delete('/api/users/:id', authenticateToken, requireAdmin, async (req, res) =
 });
 
 // -------------------------------------------------------------
-// Warrants & Proxy API
+// Warrants & Proxy API (ปรับปรุงให้ซิงก์คอมพิวเตอร์และมือถือตรงกัน 100%)
 // -------------------------------------------------------------
 
 app.get('/api/sync-google-sheet', authenticateToken, async (req, res) => {
@@ -390,7 +400,8 @@ app.get('/api/sync-google-sheet', authenticateToken, async (req, res) => {
 
   try {
     const fetchFn = globalThis.fetch || (await import('node-fetch')).default;
-    const targetUrl = `${GOOGLE_SCRIPT_URL}?username=${encodeURIComponent(cleanUsername)}&apiKey=${encodeURIComponent(SCRIPT_API_KEY)}`;
+    // แนบ _t ป้องกัน Google Apps Script หรือ Proxy จำ Cache
+    const targetUrl = `${GOOGLE_SCRIPT_URL}?username=${encodeURIComponent(cleanUsername)}&apiKey=${encodeURIComponent(SCRIPT_API_KEY)}&_t=${Date.now()}`;
     const response = await fetchFn(targetUrl);
     const data = await response.json();
     res.json(data);
@@ -421,16 +432,34 @@ app.get('/api/warrants/:username', authenticateToken, async (req, res) => {
         sql: 'SELECT id, blackNo, redNo, warrantType, targetName, address, subdistrict, district, province, price, warrantResult, ownerUsername, gps, sendDate, sendTime, isSaved FROM warrants WHERE LOWER(TRIM(ownerUsername)) = ? ORDER BY rowid DESC LIMIT 100',
         args: [cleanUsername]
       });
-      return res.json((safeRes.rows || []).map(r => ({ ...r, photos: [], isSaved: Number(r.isSaved) === 1 || r.isSaved === true })));
+      return res.json((safeRes.rows || []).map(r => ({
+        ...r,
+        photos: [],
+        isSaved: Number(r.isSaved) === 1 || r.isSaved === true || r.isSaved === 'true'
+      })));
     }
+
     const result = await db.execute({
-      sql: "SELECT * FROM warrants WHERE LOWER(ownerUsername) = LOWER(?) ORDER BY id DESC",
+      sql: "SELECT * FROM warrants WHERE LOWER(TRIM(ownerUsername)) = ? ORDER BY rowid DESC",
       args: [cleanUsername]
     });
-    const records = result.rows.map(row => ({
-      ...row,
-      photos: row.photos ? JSON.parse(row.photos) : []
-    }));
+
+    const records = (result.rows || []).map(row => {
+      let parsedPhotos = [];
+      try {
+        parsedPhotos = row.photos ? JSON.parse(row.photos) : [];
+      } catch (e) {
+        parsedPhotos = [];
+      }
+
+      return {
+        ...row,
+        photos: parsedPhotos,
+        // แปลง isSaved เป็น Boolean แท้ๆ เสมอ เพื่อให้มือถือและคอมฯ ตีความตรงกัน 100%
+        isSaved: Number(row.isSaved) === 1 || row.isSaved === true || row.isSaved === 'true'
+      };
+    });
+
     res.json(records);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -449,12 +478,14 @@ app.post('/api/warrants/batch', authenticateToken, async (req, res) => {
   try {
     for (const rec of records) {
       const photosJson = JSON.stringify(rec.photos || []);
-      const isSavedVal = rec.isSaved ? 1 : 0;
+      // บันทึกเป็น 1 เฉพาะเมื่อ isSaved เป็น true หรือ 1 จริงๆ เท่านั้น
+      const isSavedVal = (rec.isSaved === true || Number(rec.isSaved) === 1 || rec.isSaved === 'true') ? 1 : 0;
 
       await db.execute({
         sql: `INSERT INTO warrants (id, batchId, ownerUsername, blackNo, redNo, warrantType, targetName, address, subdistrict, district, province, zipcode, price, warrantResult, gps, photos, sendDate, sendTime, isSaved)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
+                ownerUsername=excluded.ownerUsername,
                 blackNo=excluded.blackNo,
                 redNo=excluded.redNo,
                 warrantType=excluded.warrantType,
@@ -504,7 +535,7 @@ app.delete('/api/warrants/:id', authenticateToken, async (req, res) => {
 
 app.get('/api/audit-logs', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const result = await db.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 500");
+    const result = await db.execute("SELECT * FROM audit_logs ORDER BY rowid DESC LIMIT 500");
     res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -534,9 +565,17 @@ app.delete('/api/audit-logs/clear-old', authenticateToken, requireAdmin, async (
   }
 });
 
-app.use(express.static(path.join(__dirname, '../dist')));
+// ป้องกัน Browser จำ Cache ของหน้าเว็บหลัก (index.html) เวลาอัปเดตโค้ดใหม่บน Render
+app.use(express.static(path.join(__dirname, '../dist'), {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('index.html')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    }
+  }
+}));
 
 app.get('*', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(path.join(__dirname, '../dist/index.html'));
 });
 
